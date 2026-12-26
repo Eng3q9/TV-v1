@@ -1,0 +1,101 @@
+name: Build GTV Custom Launcher v4 APK
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Prepare and locate project directory
+        shell: bash
+        run: |
+          ZIP_FILE=$(find . -maxdepth 3 -iname "*v4*.zip" | head -n 1 || true)
+          if [ -z "$ZIP_FILE" ]; then
+            ZIP_FILE=$(find . -maxdepth 3 -iname "*.zip" | sort -r | head -n 1 || true)
+          fi
+          if [ -n "$ZIP_FILE" ]; then
+            echo "Extracting $ZIP_FILE ..."
+            mkdir -p _extracted_v4
+            unzip -oq "$ZIP_FILE" -d _extracted_v4 || python3 -m zipfile -e "$ZIP_FILE" _extracted_v4
+          fi
+
+          FOUND=$(find . -maxdepth 5 -name "settings.gradle.kts" | grep -i "v4" | head -n 1 || true)
+          if [ -z "$FOUND" ]; then
+            FOUND=$(find . -maxdepth 5 -name "settings.gradle.kts" | sort -r | head -n 1 || true)
+          fi
+
+          if [ -z "$FOUND" ]; then
+            echo "::error::Could not find settings.gradle.kts. Upload GTV-Custom-Launcher-v4.zip to repository root."
+            exit 1
+          fi
+
+          PROJ_DIR=$(dirname "$FOUND")
+          echo "Using project directory: $PROJ_DIR"
+          echo "PROJ_DIR=$PROJ_DIR" >> "$GITHUB_ENV"
+
+      - name: Bundle Makkah and Madinah Adhan Audio
+        shell: bash
+        run: |
+          RAW_DIR="$PROJ_DIR/app/src/main/res/raw"
+          mkdir -p "$RAW_DIR"
+
+          download_valid_mp3() {
+            local out_file="$1"
+            shift
+            for url in "$@"; do
+              if curl -fsSL -A "Mozilla/5.0" --connect-timeout 15 --max-time 45 "$url" -o "$out_file.tmp"; then
+                local size
+                size=$(stat -c%s "$out_file.tmp" 2>/dev/null || echo 0)
+                local mime
+                mime=$(file --brief --mime-type "$out_file.tmp" 2>/dev/null || echo "")
+                if [ "$size" -gt 25000 ] && [[ "$mime" == audio/* || "$mime" == application/octet-stream ]]; then
+                  mv "$out_file.tmp" "$out_file"
+                  echo "Bundled $out_file ($size bytes)"
+                  return 0
+                fi
+                rm -f "$out_file.tmp"
+              fi
+            done
+            return 0
+          }
+
+          download_valid_mp3 "$RAW_DIR/adhan_makkah.mp3" \
+            "https://www.islamcan.com/audio/adhan/azan2.mp3" \
+            "https://cdn.aladhan.com/audio/adhans/a1.mp3" \
+            "https://www.islamcan.com/audio/adhan/azan3.mp3"
+
+          download_valid_mp3 "$RAW_DIR/adhan_madinah.mp3" \
+            "https://www.islamcan.com/audio/adhan/azan1.mp3" \
+            "https://cdn.aladhan.com/audio/adhans/a2.mp3" \
+            "https://www.islamcan.com/audio/adhan/azan15.mp3"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build Debug APK
+        working-directory: ${{ env.PROJ_DIR }}
+        run: gradle assembleDebug --no-daemon
+
+      - name: Rename APK
+        working-directory: ${{ env.PROJ_DIR }}
+        run: cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/GTV-Custom-Launcher-v4.apk
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: GTV-Custom-Launcher-v4-APK
+          path: ${{ env.PROJ_DIR }}/app/build/outputs/apk/debug/GTV-Custom-Launcher-v4.apk
